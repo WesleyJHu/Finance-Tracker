@@ -71,6 +71,9 @@ database, is gone.
 
 ## Deploying
 
+For a step-by-step guide to a new install, see the
+[root README](../README.md#deploy-it). The notes below are background.
+
 ```bash
 cp .env.example .env                 # fill in POSTGRES_PASSWORD and DATABASE_URL
 npm run auth:setup -- --env .env     # Google sign-in settings
