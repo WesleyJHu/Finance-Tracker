@@ -330,14 +330,21 @@ describe("GET /api/auth/google/callback — signing in", () => {
     expect(rows).toEqual([{ month: 1, base_budget: 1234 }])
   })
 
-  it("survives two first sign-ins racing, leaving exactly one user", async () => {
-    const identity = { sub: "g-race", email: "race@example.com", name: null }
-    const [a, b] = await Promise.all([signInWithGoogle(identity), signInWithGoogle(identity)])
+  it("survives first sign-ins racing, leaving exactly one user", async () => {
+    // Repeated, because the bad interleaving (the winner committing between
+    // the loser's two lookups) is timing-dependent: a single two-way race
+    // passed some runs and failed others with a spurious "conflict".
+    for (let round = 0; round < 20; round++) {
+      await truncateAll(pool)
+      const identity = { sub: `g-race-${round}`, email: `race${round}@example.com`, name: null }
 
-    expect(a.userId).toBe(b.userId)
-    expect(await userCount()).toBe(1)
-    const { rows } = await pool.query(`SELECT count(*)::int AS n FROM monthly_budgets`)
-    expect(rows[0].n).toBe(12)
+      const users = await Promise.all(Array.from({ length: 5 }, () => signInWithGoogle(identity)))
+
+      expect(new Set(users.map((user) => user.userId)).size, `round ${round}`).toBe(1)
+      expect(await userCount(), `round ${round}`).toBe(1)
+      const { rows } = await pool.query(`SELECT count(*)::int AS n FROM monthly_budgets`)
+      expect(rows[0].n, `round ${round}`).toBe(12)
+    }
   })
 })
 
@@ -536,7 +543,7 @@ describe("middleware", () => {
 describe("GET /api/auth/session", () => {
   it("says who is signed in", async () => {
     const res = await session(await authed({ id: "u1", email: "who@example.com" }, `${APP_URL}/api/auth/session`))
-    expect(await res.json()).toEqual({ email: "who@example.com" })
+    expect(await res.json()).toEqual({ email: "who@example.com", mode: "google" })
   })
 
   it("401s without a session", async () => {

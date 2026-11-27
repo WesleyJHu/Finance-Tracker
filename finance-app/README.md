@@ -159,6 +159,9 @@ Sign-in is with Google, and each person who signs in has their own separate
 tracker: their own accounts, transactions, budgets, recurring payments and
 monthly snapshots. Nobody can see or change anyone else's.
 
+Alternatively there is no login at all, with `AUTH_MODE=none`. See
+[No login](#no-login) below.
+
 ### Setting up Google
 
 1. In the [Google Cloud console](https://console.cloud.google.com/), create or
@@ -245,9 +248,37 @@ you cannot tell from the outside. Compose refuses to start without any of them.
 | `AUTH_URL` | the public origin; the redirect URI is this plus `/api/auth/google/callback` |
 | `AUTH_ALLOWED_EMAILS` | who may sign in: emails, comma-separated, or `*` |
 | `AUTH_COOKIE_SECURE` | overrides the Secure flag, which otherwise follows `AUTH_URL` |
+| `AUTH_MODE` | `google` (the default) or `none`; anything else refuses every request |
+| `AUTH_LOCAL_EMAIL` | `none` mode only: whose data to show |
 
 `/api/health` is deliberately public so the container healthcheck works before
 anyone logs in; it returns only `{"status":"ok"}`.
+
+### No login
+
+`AUTH_MODE=none` turns the login off. The Google settings are then ignored and
+can be left empty, which is why Compose no longer requires them.
+
+**Anyone who can reach the port can read and change everything.** It is meant
+for `localhost` or a private network, and it is opt-in by name: an unset
+`AUTH_MODE` means Google, and an unrecognised value (`off`, `false`, a typo)
+refuses every request rather than guessing.
+
+The data model does not change. Every request acts as one user,
+`resolveLocalUser` in [`src/lib/users.ts`](src/lib/users.ts), chosen like this:
+
+1. `AUTH_LOCAL_EMAIL` is set: the user with that email, created if missing.
+2. Exactly one user exists: that one. Someone who used Google sign-in and then
+   turned it off sees their existing data with nothing to configure.
+3. Nobody exists yet: a new user, `local@localhost`.
+4. Several users exist: every data request gets a 503 until `AUTH_LOCAL_EMAIL`
+   says whose data to show, because picking one would show one person's
+   finances to whoever opens the app.
+
+A user created this way has no `google_sub`, so if Google sign-in is turned on
+later, a verified sign-in with the same email links to it and keeps the data.
+The middleware sends `/login` and the Google routes back to the dashboard, and
+the sign-out button hides itself.
 
 ## Layout
 

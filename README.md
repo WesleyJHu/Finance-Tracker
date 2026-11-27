@@ -2,7 +2,8 @@
 
 A self-hosted personal finance and budgeting dashboard: accounts, transactions,
 monthly budgets, recurring payments and monthly history. Each person signs in
-with Google and gets their own private tracker.
+with Google and gets their own private tracker, or you can turn the login off
+and run it for one person.
 
 Built with Next.js and PostgreSQL, and deployed with Docker Compose.
 
@@ -19,8 +20,8 @@ Built with Next.js and PostgreSQL, and deployed with Docker Compose.
 |---|---|---|
 | [Docker](https://docs.docker.com/get-docker/) with Compose v2 | runs the app | Docker Desktop, or Docker Engine on Linux |
 | PostgreSQL 16 or newer | stores all data | Compose can run it for you (tested with 18), or use your own |
-| Google OAuth client | the only way to sign in | free, created in the Google Cloud console |
-| An HTTPS address | Google requires it | not needed if you only use `http://localhost` |
+| Google OAuth client | Google sign-in | free; not needed [without a login](#no-login-mode) |
+| An HTTPS address | Google requires it | not needed for `http://localhost` or without a login |
 | Git | to download the code | |
 
 Node.js is **not** needed to deploy. Everything is built inside Docker.
@@ -50,6 +51,9 @@ and in a Linux or macOS shell. In Git Bash on Windows, run
 git clone https://github.com/WesleyJHu/Finance-Tracker.git
 cd Finance-Tracker/finance-app
 ```
+
+> **Just for you, on a private network?** You can skip Google entirely: follow
+> [No login mode](#no-login-mode) in place of steps 2 to 4.
 
 ### 2. Choose the app's address
 
@@ -203,6 +207,48 @@ Open your `AUTH_URL` and sign in with an allowed Google account. A new, empty
 tracker is created on first sign-in. There is no seed data to load. Set your
 monthly budgets in Settings and add your first account.
 
+### No login mode
+
+The app can run without any login, for one person. Every visitor sees and can
+change the same tracker.
+
+> **Anyone who can reach the port has full access to your data.** Use this
+> only on `localhost`, a private network you trust, or behind Tailscale. Never
+> on a port open to the internet.
+
+In place of steps 2 to 4:
+
+```bash
+cp .env.example .env
+```
+
+Add this line to `.env`:
+
+```ini
+AUTH_MODE=none
+```
+
+Leave the Google settings empty, then continue with step 5. Any address works,
+including a plain LAN address such as `http://192.168.1.20:3000`, since Google
+is no longer involved.
+
+Which data you see:
+
+| Situation | Result |
+|---|---|
+| New install | a new tracker, created on first visit |
+| You used Google sign-in before, and you are the only user | your existing data, with nothing else to set |
+| Several people used Google sign-in before | set `AUTH_LOCAL_EMAIL` to the email whose data to show; until then the app shows no data |
+
+To turn the login back on, remove `AUTH_MODE=none`, fill in the Google settings
+(steps 2 to 4), and run `docker compose up -d`.
+
+If you start in no-login mode and may switch to Google later, set
+`AUTH_LOCAL_EMAIL` to your Google email **before first use**. Your first Google
+sign-in with that email then opens the same tracker. Otherwise the no-login
+tracker belongs to `local@localhost`, and signing in with Google starts a new,
+empty one.
+
 ## Settings reference
 
 All settings live in `finance-app/.env`. After changing it, run
@@ -211,11 +257,13 @@ All settings live in `finance-app/.env`. After changing it, run
 | Variable | Required | Purpose |
 |---|---|---|
 | `DATABASE_URL` | yes | PostgreSQL connection string |
-| `AUTH_SECRET` | yes | signs login sessions; changing it signs everyone out |
-| `GOOGLE_CLIENT_ID` | yes | OAuth client ID |
-| `GOOGLE_CLIENT_SECRET` | yes | OAuth client secret |
-| `AUTH_URL` | yes | the address people use to reach the app |
-| `AUTH_ALLOWED_EMAILS` | yes | who may sign in: comma-separated emails, or `*` |
+| `AUTH_MODE` | no | `google` (the default) or `none` for [no login](#no-login-mode) |
+| `AUTH_LOCAL_EMAIL` | no-login mode with several users | whose data to show |
+| `AUTH_SECRET` | Google mode | signs login sessions; changing it signs everyone out |
+| `GOOGLE_CLIENT_ID` | Google mode | OAuth client ID |
+| `GOOGLE_CLIENT_SECRET` | Google mode | OAuth client secret |
+| `AUTH_URL` | Google mode | the address people use to reach the app |
+| `AUTH_ALLOWED_EMAILS` | Google mode | who may sign in: comma-separated emails, or `*` |
 | `APP_PORT` | no | port on the host, default `3000` |
 | `COMPOSE_PROFILES` | no | `with-db` to run the bundled database |
 | `POSTGRES_USER`, `POSTGRES_PASSWORD`, `POSTGRES_DB` | bundled database only | database credentials |
@@ -304,12 +352,12 @@ each job does.
 
 | Symptom | Cause and fix |
 |---|---|
-| `set AUTH_... in .env` or `set DATABASE_URL in .env` | a required value is empty; Compose checks them all before running any command |
+| `set DATABASE_URL in .env` | it is empty; Compose checks it before running any command |
 | `app` is `unhealthy` | it cannot reach the database; check `DATABASE_URL` and `docker compose logs app` |
 | `relation "users" does not exist` in the logs | the schema was not loaded (step 5) |
 | `type "Category" already exists` while loading the schema | it is already loaded; `schema.sql` is for empty databases only |
 | `password authentication failed` | `DATABASE_URL` does not match the password the database was created with |
-| `Server is not configured for authentication` | `AUTH_SECRET` or `AUTH_ALLOWED_EMAILS` is missing |
+| `Server is not configured for authentication` | `docker compose logs app` names the cause: in Google mode, `AUTH_SECRET` or `AUTH_ALLOWED_EMAILS` is missing; `AUTH_MODE` is not `google` or `none`; or no-login mode found several users and needs `AUTH_LOCAL_EMAIL` |
 | Google shows `redirect_uri_mismatch` | the redirect URI in Google must be exactly `AUTH_URL` + `/api/auth/google/callback` |
 | Google says access is blocked | add the account as a test user (step 3) |
 | "That Google account is not allowed" | add it to `AUTH_ALLOWED_EMAILS`, then `docker compose up -d` |

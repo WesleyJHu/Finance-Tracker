@@ -14,6 +14,7 @@ import {
   isEmailAllowed,
   parseAllowedEmails,
   readGoogleConfig,
+  readAuthMode,
   readSessionConfig,
   safeRedirectPath,
   sessionCookieOptions,
@@ -379,5 +380,36 @@ describe("login error codes", () => {
     expect(loginErrorMessage("<script>")).toBe(loginErrorMessage("failed"))
     expect(loginErrorMessage("__proto__")).toBe(loginErrorMessage("failed"))
     expect(loginErrorMessage(null)).toBeNull()
+  })
+})
+
+describe("AUTH_MODE", () => {
+  const original = { ...process.env }
+
+  afterEach(() => {
+    process.env = { ...original }
+  })
+
+  it("defaults to google, so an unset value can never mean no login", () => {
+    delete process.env.AUTH_MODE
+    expect(readAuthMode()).toEqual({ ok: true, config: "google" })
+    process.env.AUTH_MODE = "   "
+    expect(readAuthMode()).toEqual({ ok: true, config: "google" })
+  })
+
+  it("accepts google and none in any case", () => {
+    process.env.AUTH_MODE = "Google"
+    expect(readAuthMode()).toEqual({ ok: true, config: "google" })
+    process.env.AUTH_MODE = " NONE "
+    expect(readAuthMode()).toEqual({ ok: true, config: "none" })
+  })
+
+  it("rejects anything else, naming the value", () => {
+    for (const value of ["off", "false", "0", "disabled"]) {
+      process.env.AUTH_MODE = value
+      const result = readAuthMode()
+      expect(result.ok, value).toBe(false)
+      expect(result.ok === false && result.reason, value).toContain(value)
+    }
   })
 })

@@ -3,7 +3,7 @@
 # Secrets live in .env (see .env.example), never in this file.
 #
 #     cp .env.example .env               # DATABASE_URL, POSTGRES_* if you use the db profile
-#     npm run auth:setup -- --env .env   # Google sign-in settings
+#     npm run auth:setup -- --env .env   # Google sign-in settings (or AUTH_MODE=none)
 #     docker compose up -d --build
 #
 # IMPORTANT: by default this starts ONLY `app` and `worker`, and expects
@@ -59,14 +59,22 @@ services:
       DATABASE_URL: ${DATABASE_URL:?set DATABASE_URL in .env}
       TZ: America/New_York
       NODE_ENV: production
-      # Fail-closed: without these the app refuses every request rather than
-      # serving anything unauthenticated. Set with
-      # `npm run auth:setup -- --env .env`.
-      AUTH_SECRET: ${AUTH_SECRET:?set AUTH_SECRET in .env — see npm run auth:setup}
-      AUTH_ALLOWED_EMAILS: ${AUTH_ALLOWED_EMAILS:?set AUTH_ALLOWED_EMAILS in .env — see npm run auth:setup}
-      GOOGLE_CLIENT_ID: ${GOOGLE_CLIENT_ID:?set GOOGLE_CLIENT_ID in .env — see npm run auth:setup}
-      GOOGLE_CLIENT_SECRET: ${GOOGLE_CLIENT_SECRET:?set GOOGLE_CLIENT_SECRET in .env — see npm run auth:setup}
-      AUTH_URL: ${AUTH_URL:?set AUTH_URL in .env — see npm run auth:setup}
+      # "google" (the default) or "none". With "none" there is no login at all
+      # and the Google settings below are ignored; see README.md.
+      AUTH_MODE: ${AUTH_MODE:-}
+      # AUTH_MODE=none only: whose data to show. Optional with one user.
+      AUTH_LOCAL_EMAIL: ${AUTH_LOCAL_EMAIL:-}
+      # Google sign-in. Set with `npm run auth:setup -- --env .env`.
+      #
+      # Not `:?required`, because AUTH_MODE=none needs none of them. The app is
+      # still fail-closed: in google mode, a missing AUTH_SECRET or
+      # AUTH_ALLOWED_EMAILS makes it refuse every request rather than serve
+      # anything unauthenticated.
+      AUTH_SECRET: ${AUTH_SECRET:-}
+      AUTH_ALLOWED_EMAILS: ${AUTH_ALLOWED_EMAILS:-}
+      GOOGLE_CLIENT_ID: ${GOOGLE_CLIENT_ID:-}
+      GOOGLE_CLIENT_SECRET: ${GOOGLE_CLIENT_SECRET:-}
+      AUTH_URL: ${AUTH_URL:-}
       # Empty means "follow AUTH_URL" (Secure when it is https).
       AUTH_COOKIE_SECURE: ${AUTH_COOKIE_SECURE:-}
     ports:

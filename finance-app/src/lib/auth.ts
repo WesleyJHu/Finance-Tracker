@@ -56,6 +56,30 @@ export type GoogleConfig = {
 
 type ConfigResult<T> = { ok: true; config: T } | { ok: false; reason: string }
 
+/**
+ * How people get in, from AUTH_MODE.
+ *
+ * - `google` (the default, and what an unset AUTH_MODE means): Google
+ *   sign-in, one separate tracker per person.
+ * - `none`: no login at all. Every request acts as one local user — see
+ *   resolveLocalUser in src/lib/users.ts. Anyone who can reach the port can
+ *   read and change everything, so it is opt-in by name, never a fallback.
+ *
+ * Anything else is a misconfiguration and refuses every request, rather than
+ * guessing which of the two was meant.
+ */
+export type AuthMode = "google" | "none"
+
+export function readAuthMode(): ConfigResult<AuthMode> {
+  const raw = (process.env.AUTH_MODE ?? "").trim().toLowerCase()
+  if (raw === "" || raw === "google") return { ok: true, config: "google" }
+  if (raw === "none") return { ok: true, config: "none" }
+  return {
+    ok: false,
+    reason: `AUTH_MODE must be "google" or "none", not "${process.env.AUTH_MODE}".`,
+  }
+}
+
 function missingReason(missing: (string | false)[]): string | null {
   const names = missing.filter(Boolean)
   return names.length === 0

@@ -5,7 +5,7 @@
  * never by middleware.
  */
 import type { PoolClient } from "pg"
-import { withTransaction } from "@/lib/db"
+import { HttpError, pool, withTransaction } from "@/lib/db"
 import { SignInError, type GoogleIdentity } from "@/lib/google"
 import { todayInAppTz } from "@/lib/dates"
 import type { SessionUser } from "@/lib/auth"
@@ -34,9 +34,11 @@ const UNIQUE_VIOLATION = "23505"
  *      snapshot, so the dashboard and the monthly job work for them at once.
  */
 export async function signInWithGoogle(identity: GoogleIdentity): Promise<SessionUser> {
-  // Two first sign-ins racing (a double-clicked button, two tabs) can both
-  // reach step 4; the loser hits a unique violation and retries, which then
-  // finds the winner's row in step 1.
+  // Two first sign-ins racing (a double-clicked button, two tabs) are
+  // idempotent: every one of them ends up as the same user. Either both reach
+  // step 4, and the loser hits a unique violation and retries, which finds the
+  // winner's row in step 1; or the winner commits mid-lookup, and the loser
+  // finds its row by email (see findOrCreate).
   for (let attempt = 0; ; attempt++) {
     try {
       return await withTransaction((client) => findOrCreate(client, identity))
@@ -54,23 +56,7 @@ async function findOrCreate(client: PoolClient, identity: GoogleIdentity): Promi
     [identity.sub]
   )
 
-  if (bySub.rowCount !== 0) {
-    const userId: string = bySub.rows[0].id
-    // The email is only refreshed when no other user holds it, so an address
-    // moving between Google accounts cannot make this sign-in fail.
-    const updated = await client.query(
-      `UPDATE users
-          SET email = CASE
-                WHEN NOT EXISTS (SELECT 1 FROM users other WHERE other.email = $2 AND other.id <> $1)
-                THEN $2 ELSE email END,
-              name = COALESCE($3, name),
-              last_login_at = now()
-        WHERE id = $1
-      RETURNING email`,
-      [userId, identity.email, identity.name]
-    )
-    return { userId, email: updated.rows[0].email }
-  }
+  if (bySub.rowCount !== 0) return refreshUser(client, bySub.rows[0].id, identity)
 
   const byEmail = await client.query(
     `SELECT id, google_sub FROM users WHERE email = $1 FOR UPDATE`,
@@ -79,6 +65,15 @@ async function findOrCreate(client: PoolClient, identity: GoogleIdentity): Promi
 
   if (byEmail.rowCount !== 0) {
     const existing = byEmail.rows[0]
+
+    // The same Google account, created by a concurrent first sign-in (a
+    // double-clicked button, two tabs) that committed between the lookup by
+    // google_sub above and this one. Each statement sees its own snapshot, so
+    // the first missed the row and this one finds it. It is step 1, not a
+    // conflict: without this the second click was refused as "linked to
+    // Google account X, not X".
+    if (existing.google_sub === identity.sub) return refreshUser(client, existing.id, identity)
+
     if (existing.google_sub !== null) {
       throw new SignInError(
         "conflict",
@@ -109,6 +104,102 @@ async function findOrCreate(client: PoolClient, identity: GoogleIdentity): Promi
   console.log(`Created user ${identity.email}`)
 
   return { userId, email: identity.email }
+}
+
+/** Step 1: a returning user. Email and name are refreshed from Google. */
+async function refreshUser(
+  client: PoolClient,
+  userId: string,
+  identity: GoogleIdentity
+): Promise<SessionUser> {
+  // The email is only refreshed when no other user holds it, so an address
+  // moving between Google accounts cannot make this sign-in fail.
+  const updated = await client.query(
+    `UPDATE users
+        SET email = CASE
+              WHEN NOT EXISTS (SELECT 1 FROM users other WHERE other.email = $2 AND other.id <> $1)
+              THEN $2 ELSE email END,
+            name = COALESCE($3, name),
+            last_login_at = now()
+      WHERE id = $1
+    RETURNING email`,
+    [userId, identity.email, identity.name]
+  )
+  return { userId, email: updated.rows[0].email }
+}
+
+/** The local user's email when AUTH_LOCAL_EMAIL is unset and nobody exists yet. */
+export const DEFAULT_LOCAL_EMAIL = "local@localhost"
+
+/**
+ * Who every request is when AUTH_MODE=none.
+ *
+ *   1. AUTH_LOCAL_EMAIL is set: the user with that email, created if missing.
+ *   2. Exactly one user exists: that one. This is the common case of someone
+ *      who used Google sign-in and then turned it off — they see their
+ *      existing data, with nothing to configure.
+ *   3. Nobody exists: a new user, DEFAULT_LOCAL_EMAIL.
+ *   4. Several users exist: refused. Picking one silently would show one
+ *      person's finances to whoever opens the app, so AUTH_LOCAL_EMAIL must
+ *      say whose.
+ *
+ * A user created here has no google_sub, so if Google sign-in is turned on
+ * later, a verified sign-in with the same email links to it (case 2 of
+ * signInWithGoogle) and keeps the data.
+ *
+ * Looked up on every request rather than cached: it is one indexed query, and
+ * a cache would go stale the moment someone edited `users` by hand.
+ */
+export async function resolveLocalUser(): Promise<SessionUser> {
+  const configured = process.env.AUTH_LOCAL_EMAIL?.trim().toLowerCase()
+  if (configured) return findOrCreateLocalUser(configured)
+
+  const { rows } = await pool.query<{ id: string; email: string }>(
+    `SELECT id, email FROM users ORDER BY created_at, id LIMIT 2`
+  )
+
+  if (rows.length === 1) return { userId: rows[0].id, email: rows[0].email }
+
+  if (rows.length > 1) {
+    console.error(
+      "AUTH_MODE=none, but there is more than one user. Set AUTH_LOCAL_EMAIL " +
+        "to the email whose data this app should show."
+    )
+    throw new HttpError(503, "Server is not configured for authentication")
+  }
+
+  return findOrCreateLocalUser(DEFAULT_LOCAL_EMAIL)
+}
+
+async function findOrCreateLocalUser(email: string): Promise<SessionUser> {
+  const existing = await pool.query<{ id: string }>(`SELECT id FROM users WHERE email = $1`, [
+    email,
+  ])
+  if (existing.rowCount !== 0) return { userId: existing.rows[0].id, email }
+
+  return withTransaction(async (client) => {
+    // ON CONFLICT, not a unique-violation retry: the first page load fires
+    // several API calls at once, and all of them arrive here. The losers wait
+    // for the winner's commit, insert nothing, and read its row below.
+    const inserted = await client.query<{ id: string }>(
+      `INSERT INTO users (email) VALUES ($1)
+       ON CONFLICT (email) DO NOTHING
+       RETURNING id`,
+      [email]
+    )
+
+    if (inserted.rowCount !== 0) {
+      const userId = inserted.rows[0].id
+      await provisionUser(client, userId)
+      console.log(`Created local user ${email} (AUTH_MODE=none)`)
+      return { userId, email }
+    }
+
+    const winner = await client.query<{ id: string }>(`SELECT id FROM users WHERE email = $1`, [
+      email,
+    ])
+    return { userId: winner.rows[0].id, email }
+  })
 }
 
 /**

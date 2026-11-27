@@ -1,5 +1,11 @@
 import { NextRequest, NextResponse } from "next/server"
-import { SESSION_COOKIE, authenticate, readGoogleConfig, readSessionConfig } from "@/lib/auth"
+import {
+  SESSION_COOKIE,
+  authenticate,
+  readAuthMode,
+  readGoogleConfig,
+  readSessionConfig,
+} from "@/lib/auth"
 
 /**
  * Gates the whole app behind a Google sign-in.
@@ -12,7 +18,8 @@ import { SESSION_COOKIE, authenticate, readGoogleConfig, readSessionConfig } fro
  * query to them; this file decides only whether a request gets in at all.
  *
  * Fail-closed: a missing AUTH_SECRET or AUTH_ALLOWED_EMAILS refuses every
- * request instead of serving anything.
+ * request instead of serving anything. The one way to turn the gate off is to
+ * say so, with AUTH_MODE=none.
  */
 
 /** Reachable without a session. Everything else requires one. */
@@ -53,7 +60,31 @@ function unauthorized(req: NextRequest): NextResponse {
   return NextResponse.redirect(loginUrl)
 }
 
+/** The sign-in flow, which has nothing to do when there is no login. */
+const SIGN_IN_PATHS = new Set(["/login", "/api/auth/google", "/api/auth/google/callback"])
+
 export async function middleware(req: NextRequest) {
+  const mode = readAuthMode()
+  if (!mode.ok) {
+    // The healthcheck still answers, so a typo in AUTH_MODE shows up in the
+    // logs and as refused pages, not as a container that keeps restarting.
+    if (req.nextUrl.pathname === "/api/health") return NextResponse.next()
+    console.error(`Auth is not configured: ${mode.reason}`)
+    return NextResponse.json({ error: "Server is not configured for authentication" }, { status: 503 })
+  }
+
+  // AUTH_MODE=none: everyone gets in, as the one local user. The route
+  // handlers resolve who that is (src/lib/session.ts).
+  if (mode.config === "none") {
+    if (SIGN_IN_PATHS.has(req.nextUrl.pathname)) {
+      const home = req.nextUrl.clone()
+      home.pathname = "/"
+      home.search = ""
+      return NextResponse.redirect(home)
+    }
+    return NextResponse.next()
+  }
+
   if (isPublic(req.nextUrl.pathname)) return NextResponse.next()
 
   const config = readSessionConfig()
