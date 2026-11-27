@@ -39,9 +39,12 @@ cp .env.example .env.local
 # then set DATABASE_URL=postgresql://finance:localdev@localhost:55432/finance
 ```
 
-Configure Google sign-in (see [Authentication](#authentication) for creating
+Choose how to log in. The quickest is no login at all, for local
+development: add `AUTH_MODE=none` to `.env.local` and skip to `npm run dev`.
+
+For Google sign-in instead, see [Authentication](#authentication) for creating
 the OAuth client; add `http://localhost:3000/api/auth/google/callback` as one of
-its redirect URIs, and answer `http://localhost:3000` for the URL):
+its redirect URIs, and answer `http://localhost:3000` for the URL:
 
 ```bash
 npm run auth:setup
@@ -76,7 +79,7 @@ For a step-by-step guide to a new install, see the
 
 ```bash
 cp .env.example .env                 # fill in POSTGRES_PASSWORD and DATABASE_URL
-npm run auth:setup -- --env .env     # Google sign-in settings
+npm run auth:setup -- --env .env     # Google sign-in settings, or set AUTH_MODE=none
 docker compose up -d --build
 ```
 
@@ -155,12 +158,13 @@ code cannot write to the migrated schema.
 
 ## Authentication
 
-Sign-in is with Google, and each person who signs in has their own separate
-tracker: their own accounts, transactions, budgets, recurring payments and
-monthly snapshots. Nobody can see or change anyone else's.
+There are two modes, set by `AUTH_MODE`:
 
-Alternatively there is no login at all, with `AUTH_MODE=none`. See
-[No login](#no-login) below.
+- **Google sign-in** (the default): each person who signs in has their own
+  separate tracker, with their own accounts, transactions, budgets, recurring
+  payments and monthly snapshots. Nobody can see or change anyone else's.
+- **No login** (`AUTH_MODE=none`): one tracker, open to anyone who can reach
+  the port. Nothing below about Google applies. See [No login](#no-login).
 
 ### Setting up Google
 
@@ -236,10 +240,10 @@ request — the email is in the session and checked every time.
 There is no sessions table and therefore no per-session revocation: **rotate
 `AUTH_SECRET` and restart to sign out everyone.**
 
-**Auth is fail-closed.** With `AUTH_SECRET` or `AUTH_ALLOWED_EMAILS` unset the
-app answers 503 to everything rather than serving data — a security control
+**Auth is fail-closed.** In Google mode, with `AUTH_SECRET` or
+`AUTH_ALLOWED_EMAILS` unset the app answers 503 to everything rather than serving data — a security control
 that quietly switches itself off when misconfigured is worse than none, because
-you cannot tell from the outside. Compose refuses to start without any of them.
+you cannot tell from the outside. Only `AUTH_MODE=none` turns the login off, and only when it says so by name.
 
 | Variable | |
 |---|---|

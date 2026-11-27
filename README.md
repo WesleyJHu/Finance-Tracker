@@ -1,11 +1,13 @@
 # Finance Tracker
 
 A self-hosted personal finance and budgeting dashboard: accounts, transactions,
-monthly budgets, recurring payments and monthly history. Each person signs in
-with Google and gets their own private tracker, or you can turn the login off
-and run it for one person.
+monthly budgets, recurring payments and monthly history.
 
 Built with Next.js and PostgreSQL, and deployed with Docker Compose.
+
+**Logging in is optional.** Run it with no login for one person on a private
+network, or turn on Google sign-in so several people each get their own
+private tracker. See [Choose a login mode](#2-choose-a-login-mode).
 
 - [What you need](#what-you-need)
 - [Deploy it](#deploy-it)
@@ -20,9 +22,14 @@ Built with Next.js and PostgreSQL, and deployed with Docker Compose.
 |---|---|---|
 | [Docker](https://docs.docker.com/get-docker/) with Compose v2 | runs the app | Docker Desktop, or Docker Engine on Linux |
 | PostgreSQL 16 or newer | stores all data | Compose can run it for you (tested with 18), or use your own |
-| Google OAuth client | Google sign-in | free; not needed [without a login](#no-login-mode) |
-| An HTTPS address | Google requires it | not needed for `http://localhost` or without a login |
 | Git | to download the code | |
+
+Only for [Google sign-in](#google-sign-in):
+
+| Dependency | Why | Notes |
+|---|---|---|
+| Google OAuth client | lets people sign in with Google | free, created in the Google Cloud console |
+| An HTTPS address | Google requires it | not needed if you only use `http://localhost` |
 
 Node.js is **not** needed to deploy. Everything is built inside Docker.
 
@@ -50,83 +57,49 @@ and in a Linux or macOS shell. In Git Bash on Windows, run
 ```bash
 git clone https://github.com/WesleyJHu/Finance-Tracker.git
 cd Finance-Tracker/finance-app
-```
-
-> **Just for you, on a private network?** You can skip Google entirely: follow
-> [No login mode](#no-login-mode) in place of steps 2 to 4.
-
-### 2. Choose the app's address
-
-Decide what people will type to reach the app. This becomes `AUTH_URL`.
-
-| Option | `AUTH_URL` | Setup |
-|---|---|---|
-| Only on the machine running it | `http://localhost:3000` | none |
-| Private access with [Tailscale](https://tailscale.com/kb/1242/tailscale-serve) | `https://<machine>.<tailnet>.ts.net` | on the host, run `tailscale serve --bg 3000` |
-| Your own domain | `https://finance.example.com` | put an HTTPS reverse proxy in front of port 3000 |
-
-For the domain option, a complete [Caddy](https://caddyserver.com/) config on the
-same host looks like this (point the domain's DNS at the server and open ports
-80 and 443):
-
-```
-finance.example.com {
-    reverse_proxy localhost:3000
-}
-```
-
-A plain LAN or IP address such as `http://192.168.1.20:3000` **will not work**:
-Google refuses it as a redirect address.
-
-### 3. Create the Google OAuth client
-
-In the [Google Cloud console](https://console.cloud.google.com/):
-
-1. Create a project, or pick an existing one.
-2. Open **Google Auth Platform** (also reachable through **APIs & Services →
-   OAuth consent screen**) and fill in the app name and contact email. Choose the
-   **External** audience.
-3. The app only asks for the `openid`, `email` and `profile` scopes.
-4. While the app's publishing status is **Testing**, add everyone who will sign
-   in as a **test user**.
-5. Create a client (**Clients**, or **Credentials → Create credentials → OAuth
-   client ID**) of type **Web application**.
-6. Under **Authorized redirect URIs**, add your `AUTH_URL` followed by
-   `/api/auth/google/callback`, for example
-   `http://localhost:3000/api/auth/google/callback`.
-7. Copy the **client ID** and **client secret** for the next step.
-
-### 4. Create the `.env` file
-
-```bash
 cp .env.example .env
 ```
 
-Generate a random key for signing login sessions:
+`.env` holds all the settings. It contains secrets and is ignored by Git, so
+keep it that way. Do not put `$` in any value: it is treated as a variable
+reference.
 
-```bash
-docker run --rm node:20-alpine node -e "console.log(require('crypto').randomBytes(32).toString('base64'))"
-```
+### 2. Choose a login mode
 
-Open `.env` in a text editor and set these values:
+| | No login | Google sign-in |
+|---|---|---|
+| Who it is for | one person | several people, each with their own private tracker |
+| Where it is safe | `localhost`, a private network, or Tailscale | anywhere, including the internet |
+| Setup | one line in `.env` | a Google OAuth client and an HTTPS address |
+| Address | anything, including `http://192.168.1.20:3000` | HTTPS, or `http://localhost` |
+
+You can switch later; see [Switching modes](#switching-modes).
+
+#### Option A: no login
+
+Add this line to `.env`:
 
 ```ini
-AUTH_SECRET=<the key you just generated>
-GOOGLE_CLIENT_ID=<from step 3>
-GOOGLE_CLIENT_SECRET=<from step 3>
-AUTH_URL=<from step 2, e.g. http://localhost:3000>
-AUTH_ALLOWED_EMAILS=you@gmail.com,someone-else@gmail.com
+AUTH_MODE=none
 ```
 
-`AUTH_ALLOWED_EMAILS` controls who can sign in. Use a comma-separated list. `*`
-lets **any Google account** create a tracker on your server.
+Leave the Google settings in `.env` empty, and continue with
+[step 3](#3-set-up-the-database).
 
-Then set the database values using **5A** or **5B** below.
+> **Anyone who can reach the port has full access to your data.** Never use no
+> login on a port open to the internet.
 
-> Do not put `$` in any value: it is treated as a variable reference. `.env`
-> holds secrets and is ignored by Git, so keep it that way.
+#### Option B: Google sign-in
 
-### 5A. Database: let Compose run it
+Leave `AUTH_MODE` unset, which means Google sign-in, and follow
+[Google sign-in](#google-sign-in) below. Then continue with
+[step 3](#3-set-up-the-database).
+
+### 3. Set up the database
+
+Use **3A** or **3B**.
+
+#### 3A. Let Compose run it
 
 In `.env`, set:
 
@@ -151,9 +124,9 @@ docker compose exec postgres psql -U finance -d finance -v ON_ERROR_STOP=1 -f /t
 ```
 
 If you changed `POSTGRES_USER` or `POSTGRES_DB`, use those after `-U` and `-d`.
-Continue with step 6.
+Continue with step 4.
 
-### 5B. Database: use your own PostgreSQL
+#### 3B. Use your own PostgreSQL
 
 Use this for an existing server or a hosted database. Leave `COMPOSE_PROFILES`
 unset.
@@ -190,7 +163,7 @@ docker run --rm -v "$(pwd)/db:/db" postgres:18-alpine psql "postgresql://finance
 If you have `psql` installed, `psql "<connection string>" -f db/schema.sql` does
 the same.
 
-### 6. Start the app
+### 4. Start the app
 
 ```bash
 docker compose up -d --build
@@ -203,51 +176,105 @@ docker compose ps             # app should show (healthy) after about 30 seconds
 docker compose logs worker    # should show "Worker started..."
 ```
 
-Open your `AUTH_URL` and sign in with an allowed Google account. A new, empty
-tracker is created on first sign-in. There is no seed data to load. Set your
-monthly budgets in Settings and add your first account.
+Open the app:
 
-### No login mode
+- **No login:** go to `http://localhost:3000`, or the server's address. The
+  tracker opens straight away.
+- **Google sign-in:** go to your `AUTH_URL` and sign in with an allowed Google
+  account.
 
-The app can run without any login, for one person. Every visitor sees and can
-change the same tracker.
+A new, empty tracker is created on first visit. There is no seed data to load.
+Set your monthly budgets in Settings and add your first account.
 
-> **Anyone who can reach the port has full access to your data.** Use this
-> only on `localhost`, a private network you trust, or behind Tailscale. Never
-> on a port open to the internet.
+## Google sign-in
 
-In place of steps 2 to 4:
+Skip this section if you chose no login.
+
+### Choose the app's address
+
+Decide what people will type to reach the app. This becomes `AUTH_URL`.
+
+| Option | `AUTH_URL` | Setup |
+|---|---|---|
+| Only on the machine running it | `http://localhost:3000` | none |
+| Private access with [Tailscale](https://tailscale.com/kb/1242/tailscale-serve) | `https://<machine>.<tailnet>.ts.net` | on the host, run `tailscale serve --bg 3000` |
+| Your own domain | `https://finance.example.com` | put an HTTPS reverse proxy in front of port 3000 |
+
+For the domain option, a complete [Caddy](https://caddyserver.com/) config on the
+same host looks like this (point the domain's DNS at the server and open ports
+80 and 443):
+
+```
+finance.example.com {
+    reverse_proxy localhost:3000
+}
+```
+
+A plain LAN or IP address such as `http://192.168.1.20:3000` **will not work**
+with Google sign-in: Google refuses it as a redirect address. Use no login for
+that, or Tailscale.
+
+### Create the Google OAuth client
+
+In the [Google Cloud console](https://console.cloud.google.com/):
+
+1. Create a project, or pick an existing one.
+2. Open **Google Auth Platform** (also reachable through **APIs & Services →
+   OAuth consent screen**) and fill in the app name and contact email. Choose the
+   **External** audience.
+3. The app only asks for the `openid`, `email` and `profile` scopes.
+4. While the app's publishing status is **Testing**, add everyone who will sign
+   in as a **test user**.
+5. Create a client (**Clients**, or **Credentials → Create credentials → OAuth
+   client ID**) of type **Web application**.
+6. Under **Authorized redirect URIs**, add your `AUTH_URL` followed by
+   `/api/auth/google/callback`, for example
+   `http://localhost:3000/api/auth/google/callback`.
+7. Copy the **client ID** and **client secret**.
+
+### Add the sign-in settings to `.env`
+
+Generate a random key for signing login sessions:
 
 ```bash
-cp .env.example .env
+docker run --rm node:20-alpine node -e "console.log(require('crypto').randomBytes(32).toString('base64'))"
 ```
 
-Add this line to `.env`:
+Then set these values in `.env`:
 
 ```ini
-AUTH_MODE=none
+AUTH_SECRET=<the key you just generated>
+GOOGLE_CLIENT_ID=<the client ID>
+GOOGLE_CLIENT_SECRET=<the client secret>
+AUTH_URL=<the app's address, e.g. http://localhost:3000>
+AUTH_ALLOWED_EMAILS=you@gmail.com,someone-else@gmail.com
 ```
 
-Leave the Google settings empty, then continue with step 5. Any address works,
-including a plain LAN address such as `http://192.168.1.20:3000`, since Google
-is no longer involved.
+`AUTH_ALLOWED_EMAILS` controls who can sign in. Use a comma-separated list. `*`
+lets **any Google account** create a tracker on your server.
 
-Which data you see:
+If you have Node.js 20.9 or newer, `npm ci` followed by
+`npm run auth:setup -- --env .env` prompts for these values and writes them for
+you. It stops with a read-back error if a `.env.local` file in the same folder
+has different values.
 
-| Situation | Result |
-|---|---|
-| New install | a new tracker, created on first visit |
-| You used Google sign-in before, and you are the only user | your existing data, with nothing else to set |
-| Several people used Google sign-in before | set `AUTH_LOCAL_EMAIL` to the email whose data to show; until then the app shows no data |
+## Switching modes
 
-To turn the login back on, remove `AUTH_MODE=none`, fill in the Google settings
-(steps 2 to 4), and run `docker compose up -d`.
+Change `.env`, then run `docker compose up -d`.
 
-If you start in no-login mode and may switch to Google later, set
-`AUTH_LOCAL_EMAIL` to your Google email **before first use**. Your first Google
-sign-in with that email then opens the same tracker. Otherwise the no-login
-tracker belongs to `local@localhost`, and signing in with Google starts a new,
-empty one.
+- **To no login:** add `AUTH_MODE=none`. Which data you see:
+
+  | Situation | Result |
+  |---|---|
+  | Only one person has used the app | their existing data, with nothing else to set |
+  | Several people used Google sign-in | set `AUTH_LOCAL_EMAIL` to the email whose data to show; until then the app shows no data |
+
+- **To Google sign-in:** remove `AUTH_MODE=none` and follow
+  [Google sign-in](#google-sign-in). A tracker started with no login belongs to
+  `local@localhost`, so your first Google sign-in starts a new, empty one. To
+  keep your data, set `AUTH_LOCAL_EMAIL` to your Google email **before you first
+  use the app** with no login. Your first Google sign-in with that email then
+  opens the same tracker.
 
 ## Settings reference
 
@@ -257,8 +284,8 @@ All settings live in `finance-app/.env`. After changing it, run
 | Variable | Required | Purpose |
 |---|---|---|
 | `DATABASE_URL` | yes | PostgreSQL connection string |
-| `AUTH_MODE` | no | `google` (the default) or `none` for [no login](#no-login-mode) |
-| `AUTH_LOCAL_EMAIL` | no-login mode with several users | whose data to show |
+| `AUTH_MODE` | no | `none` for [no login](#option-a-no-login); unset or `google` for [Google sign-in](#google-sign-in) |
+| `AUTH_LOCAL_EMAIL` | no login, with several users | whose data to show; see [Switching modes](#switching-modes) |
 | `AUTH_SECRET` | Google mode | signs login sessions; changing it signs everyone out |
 | `GOOGLE_CLIENT_ID` | Google mode | OAuth client ID |
 | `GOOGLE_CLIENT_SECRET` | Google mode | OAuth client secret |
@@ -271,11 +298,6 @@ All settings live in `finance-app/.env`. After changing it, run
 
 If you change `APP_PORT`, point your proxy or `tailscale serve` at the new port.
 For localhost use, change `AUTH_URL` and the Google redirect URI to match.
-
-If you have Node.js 20.9 or newer, `npm ci` followed by
-`npm run auth:setup -- --env .env` prompts for the sign-in settings and writes
-them for you. It stops with a read-back error if a `.env.local` file in the same
-folder has different values.
 
 ## Running it day to day
 
@@ -359,7 +381,7 @@ each job does.
 | `password authentication failed` | `DATABASE_URL` does not match the password the database was created with |
 | `Server is not configured for authentication` | `docker compose logs app` names the cause: in Google mode, `AUTH_SECRET` or `AUTH_ALLOWED_EMAILS` is missing; `AUTH_MODE` is not `google` or `none`; or no-login mode found several users and needs `AUTH_LOCAL_EMAIL` |
 | Google shows `redirect_uri_mismatch` | the redirect URI in Google must be exactly `AUTH_URL` + `/api/auth/google/callback` |
-| Google says access is blocked | add the account as a test user (step 3) |
+| Google says access is blocked | add the account as a test user in the Google Cloud console ([Google sign-in](#google-sign-in)) |
 | "That Google account is not allowed" | add it to `AUTH_ALLOWED_EMAILS`, then `docker compose up -d` |
 | "That sign-in attempt expired" every time | open the app at exactly `AUTH_URL`; over plain HTTP, `AUTH_COOKIE_SECURE` must not be `true` |
 | Port 3000 is already in use | set `APP_PORT` in `.env` |
