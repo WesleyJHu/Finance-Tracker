@@ -75,7 +75,7 @@ function runScript(job) {
 }
 
 /**
- * Both jobs fire at midnight on the 1st and both write accounts.balance, with
+ * Both jobs fire at midnight and both write accounts.balance, with
  * no locking and undefined ordering between them. Chaining every job through
  * one promise means two can never overlap, whatever the schedules are.
  */
@@ -100,10 +100,16 @@ cron.schedule("0 0 * * *", () => enqueue("recurring payments", SCRIPTS.recurring
   timezone: TIMEZONE,
 });
 
-// Midnight ET on the 1st. Queued behind the daily job if both fire together.
-cron.schedule("0 0 1 * *", () => enqueue("monthly snapshot", SCRIPTS.snapshot), {
+// Also daily, queued behind the job above. It skips users already rolled over,
+// so it does real work only on the 1st, or on the first run after a missed 1st.
+// It used to be "0 0 1 * *", and node-cron 4.2.1 computed that wrongly around
+// clock changes: Dec 1 2026 was silently skipped.
+cron.schedule("0 0 * * *", () => enqueue("monthly snapshot", SCRIPTS.snapshot), {
   timezone: TIMEZONE,
 });
+
+// Catch up now if the worker was down when the month turned over.
+enqueue("monthly snapshot (startup check)", SCRIPTS.snapshot);
 
 console.log(
   `Worker started... (timezone ${TIMEZONE}, ` +

@@ -364,6 +364,75 @@ describe("process-monthly-balance-snapshot: more than one user", () => {
   })
 })
 
+describe("process-monthly-balance-snapshot: late and repeated runs", () => {
+  const firstOfMonth = toDateString(CURRENT.year, CURRENT.month, 1)
+
+  async function openPrevious(startingBalance = 1000) {
+    await createBudget(pool, user.id, CURRENT.month, 2000)
+    await createSnapshot(pool, { userId: user.id, month: PREVIOUS.month, year: PREVIOUS.year, startingBalance })
+  }
+
+  it("keeps this month's expenses when it resets an account late", async () => {
+    await openPrevious()
+    const amex = await createAccount(pool, { userId: user.id, name: "Amex", type: "Credit Card", balance: -347.02 })
+    const broker = await createAccount(pool, { userId: user.id, name: "Fidelity", type: "Brokerage", balance: 70 })
+    const lastMonth = toDateString(PREVIOUS.year, PREVIOUS.month, 15)
+    await insertTransaction(pool, { accountId: amex.id, date: lastMonth, amount: 327.64, category: "bills" })
+    await insertTransaction(pool, { accountId: amex.id, date: firstOfMonth, amount: 19.38, category: "transportation" })
+    await insertTransaction(pool, { accountId: broker.id, date: firstOfMonth, amount: 30, category: "food" })
+    // Income moves max, never balance.
+    await insertTransaction(pool, { accountId: broker.id, date: firstOfMonth, amount: 500, category: "income" })
+
+    const run = await runScript(SCRIPTS.snapshot)
+    expect(run.code, run.stderr).toBe(0)
+    expect((await accountById(pool, amex.id)).balance).toBe(-19.38)
+    expect((await accountById(pool, broker.id)).balance).toBe(-30)
+  })
+
+  it("does not touch accounts again once the month is rolled over", async () => {
+    await openPrevious()
+    const amex = await createAccount(pool, { userId: user.id, name: "Amex", type: "Credit Card", balance: -450 })
+    await runScript(SCRIPTS.snapshot)
+    // E.g. corrected by hand in the account editor, with no transaction.
+    await pool.query(`UPDATE accounts SET balance = -75 WHERE id = $1`, [amex.id])
+
+    const run = await runScript(SCRIPTS.snapshot)
+    expect(run.code, run.stderr).toBe(0)
+    expect(run.stdout).toMatch(/Already rolled over/)
+    expect((await accountById(pool, amex.id)).balance).toBe(-75)
+  })
+
+  it("still rolls over when Settings opened the current month first", async () => {
+    await openPrevious()
+    await createSnapshot(pool, { userId: user.id, month: CURRENT.month, year: CURRENT.year, startingBalance: 2000 })
+    const amex = await createAccount(pool, { userId: user.id, name: "Amex", type: "Credit Card", balance: -450 })
+
+    const run = await runScript(SCRIPTS.snapshot)
+    expect(run.code, run.stderr).toBe(0)
+    expect(await snapshotFor(PREVIOUS.month, PREVIOUS.year)).toMatchObject({ ending_balance: 1000 })
+    expect(await snapshotFor(CURRENT.month, CURRENT.year)).toMatchObject({ starting_balance: 3000 })
+    expect((await accountById(pool, amex.id)).balance).toBe(0)
+  })
+
+  it("leaves a user who signed up this month alone", async () => {
+    await createBudget(pool, user.id, CURRENT.month, 2000)
+    await createSnapshot(pool, { userId: user.id, month: CURRENT.month, year: CURRENT.year, startingBalance: 2000 })
+    const amex = await createAccount(pool, { userId: user.id, name: "Amex", type: "Credit Card", balance: -450 })
+
+    const run = await runScript(SCRIPTS.snapshot)
+    expect(run.code, run.stderr).toBe(0)
+    expect((await accountById(pool, amex.id)).balance).toBe(-450)
+  })
+
+  it("rolls over once when two runs overlap", async () => {
+    await openPrevious()
+    const runs = await Promise.all([runScript(SCRIPTS.snapshot), runScript(SCRIPTS.snapshot)])
+    expect(runs.map((r) => r.code)).toEqual([0, 0])
+    expect(await snapshotFor(CURRENT.month, CURRENT.year)).toMatchObject({ starting_balance: 3000 })
+    expect(runs.filter((r) => /Already rolled over/.test(r.stdout))).toHaveLength(1)
+  })
+})
+
 describe("process-monthly-balance-snapshot: month boundaries", () => {
   it("counts only the previous month's transactions toward its ending balance", async () => {
     // The totals query is a half-open [start, end) range on `date`. An

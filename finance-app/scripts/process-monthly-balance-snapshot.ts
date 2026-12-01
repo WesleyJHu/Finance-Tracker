@@ -5,9 +5,10 @@
  * opens the current month (writes its starting_balance), then zeroes their
  * accounts that reset monthly.
  *
- * Scheduled at midnight ET on the 1st by worker.mjs. Safe to run by hand at
- * any time: every write is an upsert or an absolute set, so a second run
- * changes nothing.
+ * worker.mjs runs this daily and at startup rather than only on the 1st, so a
+ * missed run is caught up instead of lost for the month. A user who has already
+ * been rolled over is skipped, and a late rollover keeps the charges made since
+ * the 1st, so it is safe to run by hand at any time.
  *
  * One transaction per user, not one for the whole run. A user whose rollover
  * fails (no budget row for the month, say) is rolled back completely and the
@@ -81,11 +82,35 @@ async function rollOverUser(client: PoolClient, user: User, previous: Period, cu
   )
 
   const previousSnapshot = await client.query(
-    `SELECT starting_balance FROM monthly_balance_snapshot
+    `SELECT starting_balance, ending_balance FROM monthly_balance_snapshot
       WHERE user_id = $1 AND month = $2 AND year = $3
       FOR UPDATE`,
     [user.id, previous.month, previous.year]
   )
+
+  // Already done? ending_balance is the marker: only this job writes it, in the
+  // same transaction as the account reset. The current month's row is not
+  // proof, because editing the budget in Settings can create it first. FOR
+  // UPDATE above makes a second concurrent run wait and then see it.
+  //
+  // With no previous row there is nothing to close, and a current row means
+  // the user signed up this month or was already opened by an earlier run.
+  if (previousSnapshot.rowCount !== 0) {
+    if (previousSnapshot.rows[0].ending_balance !== null) {
+      log("Already rolled over, skipping")
+      return
+    }
+  } else {
+    const currentSnapshot = await client.query(
+      `SELECT 1 FROM monthly_balance_snapshot
+        WHERE user_id = $1 AND month = $2 AND year = $3`,
+      [user.id, current.month, current.year]
+    )
+    if (currentSnapshot.rowCount !== 0) {
+      log("Nothing to roll over, skipping")
+      return
+    }
+  }
 
   // rows[0] used to be dereferenced unguarded, so the very first run always
   // died with a TypeError — 16 lines before the "this might be the first run"
@@ -167,21 +192,48 @@ async function rollOverUser(client: PoolClient, user: User, previous: Period, cu
   // and silently corrupted every non-credit account when run mid-month.
   // Non-credit balances now simply carry forward.
   //
+  // "Zero" means zero as of the 1st: expenses dated this month are kept, so a
+  // late run does not erase them (nor, at midnight, a recurring payment applied
+  // just before it). Income never moves balance; see transactionDeltas.
+  //
+  // The rows are locked by a statement of their own, in the id order the API
+  // uses, so the UPDATE's sum sees any transaction the lock waited for.
+  //
   // Matching is by substring, consistent with the rest of the codebase: the
   // old exact `type = 'credit'` never matched an account typed "Credit Card",
   // which is the literal placeholder shown in the create-account form.
-  const reset = await client.query(
-    `UPDATE accounts
-        SET balance = 0
+  await client.query(
+    `SELECT id FROM accounts
       WHERE user_id = $1
         AND (type ILIKE '%credit%' OR type ILIKE '%brokerage%')
-        AND balance <> 0
-    RETURNING name, type`,
+      ORDER BY id
+      FOR UPDATE`,
     [user.id]
   )
 
+  const reset = await client.query(
+    `UPDATE accounts a
+        SET balance = target.balance
+       FROM (
+         SELECT acc.id, -COALESCE(SUM(t.amount), 0) AS balance
+           FROM accounts acc
+           LEFT JOIN transactions t
+             ON t.account_id = acc.id
+            AND t.user_id = acc.user_id
+            AND t.date >= $2
+            AND t.category <> 'income'
+          WHERE acc.user_id = $1
+            AND (acc.type ILIKE '%credit%' OR acc.type ILIKE '%brokerage%')
+          GROUP BY acc.id
+       ) target
+      WHERE a.id = target.id
+        AND a.balance IS DISTINCT FROM target.balance
+    RETURNING a.name, a.type, a.balance`,
+    [user.id, monthRange(current.year, current.month).start]
+  )
+
   for (const account of reset.rows) {
-    log(`Reset ${account.name} (${account.type}) → 0.00`)
+    log(`Reset ${account.name} (${account.type}) → ${Number(account.balance).toFixed(2)}`)
   }
   log(`Reset ${reset.rowCount} account(s)`)
 }

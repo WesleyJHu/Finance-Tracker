@@ -346,8 +346,9 @@ commit it. With your own database, use your usual backup tools.
 
 ### Scheduled jobs
 
-The `worker` runs them at midnight New York time. **It does not catch up on runs
-missed while the server was off.**
+The `worker` runs them at midnight New York time. A missed monthly rollover is
+caught up when the worker next starts, or at the next midnight. **Recurring
+payments missed while the server was off are not caught up.**
 
 To apply today's recurring payments by hand (safe to repeat):
 
@@ -358,14 +359,14 @@ docker compose exec worker node dist/scripts/process-recurring-payments.mjs
 This covers only payments due today. Enter any from earlier missed days as
 ordinary transactions.
 
-To run a missed monthly rollover, during the month it was missed:
+To run a missed monthly rollover immediately, during the month it was missed:
 
 ```bash
 docker compose exec worker node dist/scripts/process-monthly-balance-snapshot.mjs
 ```
 
-> Run the rollover only if it was missed. Every run resets credit and brokerage
-> account balances to zero, including anything recorded since the 1st.
+Safe to repeat: users already rolled over are skipped, and a late rollover keeps
+credit and brokerage expenses dated since the 1st.
 
 See [`finance-app/scripts/README.md`](finance-app/scripts/README.md) for what
 each job does.

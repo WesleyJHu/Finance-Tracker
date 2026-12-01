@@ -13,10 +13,10 @@ Both are safe to run by hand at any time, and safe to run twice.
 | Script | Schedule | npm script |
 |---|---|---|
 | `process-recurring-payments.ts` | daily, midnight ET | `npm run process-recurring` |
-| `process-monthly-balance-snapshot.ts` | 1st of the month, midnight ET | `npm run process-monthly-snapshot` |
+| `process-monthly-balance-snapshot.ts` | daily, midnight ET, and at worker startup; acts once per month | `npm run process-monthly-snapshot` |
 
 `worker.mjs` runs jobs through a single queue rather than concurrently. Both
-fire at midnight on the 1st, and they both write `accounts.balance`; running
+fire at midnight, and they both write `accounts.balance`; running
 them at the same time left the result dependent on which finished first.
 
 ## process-recurring-payments
@@ -52,7 +52,8 @@ Rolls the ledger over at the start of a new month, in one transaction:
    ending balance **plus this month's `base_budget`**. `src/app/page.tsx` depends
    on that definition and must not add the budget again. See the header of
    [`db/schema.sql`](../db/schema.sql).
-3. Zeroes the accounts that reset monthly — anything whose type contains
+3. Resets the accounts that start each month at zero, keeping any expenses
+   already dated this month — anything whose type contains
    `credit` or `brokerage`, matched by substring so an account typed
    "Credit Card" is caught.
 
@@ -61,6 +62,10 @@ already decrements `accounts.balance` as each transaction is created, so the
 old `balance - spent` here subtracted the same spending twice. Non-credit
 balances now carry forward month to month, like a real bank account — you will
 notice this on the 1st, when they no longer drop.
+
+A user whose previous month already has an `ending_balance` is skipped, so the
+daily run acts once per month and catches up after a missed 1st. Consequently a
+re-run does not recompute a closed month.
 
 The first ever run has no previous snapshot to read; it treats that month's
 starting balance as 0 and says so. It requires a `monthly_budgets` row for the
